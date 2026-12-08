@@ -19,7 +19,7 @@ class StagingMoveTests(unittest.TestCase):
             source_root = os.path.join(tmp, "install")
             folder = self._make_version_folder(source_root)
             staging = os.path.join(tmp, "staging")
-            ok, message, entry = move_version(folder, "runtime", "Microsoft.NETCore.App", "8.0.2", staging)
+            ok, message, entry, _unmovable = move_version(folder, "runtime", "Microsoft.NETCore.App", "8.0.2", staging)
             self.assertTrue(ok, message)
             self.assertFalse(os.path.exists(folder))
             staged = entry["staged_path"]
@@ -40,7 +40,7 @@ class StagingMoveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = os.path.join(tmp, "Documents")
             os.makedirs(folder)
-            ok, _message, entry = move_version(folder, "runtime", "Microsoft.NETCore.App", "8.0.2", os.path.join(tmp, "staging"))
+            ok, _message, entry, _unmovable = move_version(folder, "runtime", "Microsoft.NETCore.App", "8.0.2", os.path.join(tmp, "staging"))
             self.assertFalse(ok)
             self.assertIsNone(entry)
             self.assertTrue(os.path.isdir(folder))

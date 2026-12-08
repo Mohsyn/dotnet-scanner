@@ -1624,14 +1624,13 @@ class MainWindow(QMainWindow):
         results = []
         moved = 0
         for framework, version, path in targets:
-            ok, message, entry = move_version(path, kind, framework, version, staging)
+            ok, message, entry, unmovable = move_version(path, kind, framework, version, staging)
+            if entry:
+                add_history_entry(entry)
             if ok:
                 moved += 1
-                if entry:
-                    add_history_entry(entry)
-            else:
-                if os.path.isdir(path):
-                    self._mark_unmovable(kind, framework, version)
+            elif unmovable and os.path.isdir(path):
+                self._mark_unmovable(kind, framework, version)
             results.append(("OK: " if ok else "FAILED: ") + message)
         manifest = os.path.join(staging, "dotnet-scanner-manifest.json")
         summary = "Safe delete finished: moved {} item(s) to {}. Manifest: {}".format(moved, staging, manifest)

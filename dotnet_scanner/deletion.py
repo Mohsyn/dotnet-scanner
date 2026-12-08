@@ -223,15 +223,17 @@ def staging_target(staging_root, kind, framework, version):
 def move_version(path, kind, framework, version, staging_root):
     """Move one validated version folder into the staging folder.
 
-    Returns (ok, message, entry_or_None). Never overwrites: if the target
-    already exists a timestamp suffix is added. If the move fails for any
-    reason the source folder is restored in place before returning.
+    Returns (ok, message, entry_or_None, unmovable). Never overwrites: if
+    the target already exists a timestamp suffix is added. If the source
+    folder cannot be moved because a file is locked, it is restored in
+    place and unmovable is True. Problems with the staging folder return
+    unmovable=False so the user can simply choose another staging folder.
     """
     ok, reason = validate_delete_path(path, kind, framework, version)
     if not ok:
-        return False, reason, None
+        return False, reason, None, False
     if not staging_root:
-        return False, "No staging folder was selected.", None
+        return False, "No staging folder was selected.", None, False
     try:
         size = folder_size(path)
     except Exception:
@@ -242,18 +244,24 @@ def move_version(path, kind, framework, version, staging_root):
         target = target + "-" + stamp
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
+    except OSError as exc:
+        return False, (
+            "Could not create the staging folder " + os.path.dirname(target) + " ("
+            + str(exc) + "). Nothing was moved; choose another staging folder."
+        ), None, False
+    try:
         _move_with_rollback(path, target)
     except PermissionError:
         return False, (
             "Permission denied while moving " + path +
             ". The folder was left in place. It may be in use, or Administrator "
             "rights are required to move versions under Program Files."
-        ), None
+        ), None, True
     except OSError as exc:
         return False, (
             "Could not move " + path + " because a file is in use or locked ("
             + str(exc) + "). The folder was restored to its original location."
-        ), None
+        ), None, True
     if os.path.isdir(path):
         # If anything was left behind, put the full copy back and abort.
         _restore_tree(target, path)
@@ -261,7 +269,7 @@ def move_version(path, kind, framework, version, staging_root):
         return False, (
             "Could not move " + path + " completely; the folder was restored to "
             "its original location."
-        ), None
+        ), None, True
     entry = {
         "id": uuid4().hex,
         "action": "moved",
@@ -283,8 +291,8 @@ def move_version(path, kind, framework, version, staging_root):
         return False, (
             "Moved to " + target + " but could not update the manifest (" + str(exc) + "). "
             "The folder was moved; please note its new location."
-        ), entry
-    return True, "Moved " + os.path.abspath(path) + " -> " + os.path.abspath(target), entry
+        ), entry, False
+    return True, "Moved " + os.path.abspath(path) + " -> " + os.path.abspath(target), entry, False
 
 
 def restore_moved_entry(entry):

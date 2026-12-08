@@ -17,7 +17,7 @@ class RestoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = self._make_version_folder(tmp)
             staging = os.path.join(tmp, "staging")
-            ok, message, entry = move_version(folder, "runtime", "Microsoft.NETCore.App", "8.0.2", staging)
+            ok, message, entry, _unmovable = move_version(folder, "runtime", "Microsoft.NETCore.App", "8.0.2", staging)
             self.assertTrue(ok, message)
             self.assertFalse(os.path.exists(folder))
             self.assertTrue(os.path.isdir(entry["staged_path"]))
