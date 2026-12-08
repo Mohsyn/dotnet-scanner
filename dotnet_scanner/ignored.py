@@ -76,4 +76,10 @@ def ignored_keys(items, kind):
 
 
 def ignored_app_folders(items):
-    return {os.path.normpath(i.key).lower() for i in items if i.kind == "app"}
+    """App folders and user-added folders that must be pruned during scans."""
+    return {
+        os.path.normpath(i.key).lower()
+        for i in items
+        if i.kind in ("app", "folder") and i.key
+    }
+

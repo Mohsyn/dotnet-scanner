@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import string
+import tempfile
 from dataclasses import dataclass
 
 from .models import AppRequirement, DotNetApp
@@ -39,6 +40,7 @@ class ScanOptions:
     probe_single_file: bool = True
     probe_max_mb: int = 256
     ignored_folders: object = None  # set of normalised lowercase abs paths to prune
+    staging_folders: object = None  # safe-delete staging roots to prune as well
 
 
 @dataclass
@@ -92,6 +94,7 @@ def enumerate_fixed_drives():
 def scan_paths(roots, options=None, progress=None, cancel=None):
     """Walk each root and return a list of DotNetApp. progress(msg, folders)."""
     options = options or ScanOptions()
+    skip_folders = _skip_folders(options)
     apps = []
     folders_visited = 0
 
@@ -108,7 +111,7 @@ def scan_paths(roots, options=None, progress=None, cancel=None):
             dirnames[:] = [
                 name
                 for name in sorted(dirnames)
-                if not _should_skip_dir(dirpath, root_abs, name, options)
+                if not _should_skip_dir(dirpath, root_abs, name, options, skip_folders)
             ]
             folders_visited += 1
             if progress is not None and folders_visited % 200 == 0:
@@ -121,12 +124,80 @@ def scan_paths(roots, options=None, progress=None, cancel=None):
     return apps
 
 
-def _should_skip_dir(parent: str, root: str, name: str, options) -> bool:
-    ignored = getattr(options, "ignored_folders", None)
-    if ignored:
-        candidate = os.path.normpath(os.path.join(parent, name)).lower()
-        if candidate in ignored:
-            return True
+def count_folders(roots, options=None, progress=None, cancel=None):
+    """Count the folders scan_paths would visit, for a real progress percentage.
+
+    The same skip rules are applied, so the returned total matches the
+    folder count reported while scanning. progress(count) is called
+    periodically; cancel is a threading.Event-like object.
+    """
+    options = options or ScanOptions()
+    skip_folders = _skip_folders(options)
+    total = 0
+
+    def cancelled() -> bool:
+        return cancel is not None and cancel.is_set()
+
+    for root in roots:
+        if cancelled():
+            break
+        root_abs = os.path.abspath(root)
+        for dirpath, dirnames, _filenames in os.walk(root_abs, onerror=lambda _e: None):
+            if cancelled():
+                return total
+            dirnames[:] = [
+                name
+                for name in sorted(dirnames)
+                if not _should_skip_dir(dirpath, root_abs, name, options, skip_folders)
+            ]
+            total += 1
+            if progress is not None and total % 500 == 0:
+                progress(total)
+    return total
+
+
+def _normalise_folders(values) -> set:
+    result = set()
+    for value in values or ():
+        if not value:
+            continue
+        try:
+            result.add(os.path.normpath(os.path.abspath(str(value))).lower())
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+def _system_temp_folders() -> set:
+    """The Windows/system temp folders, which never contain deployed apps."""
+    candidates = []
+    for variable in ("TEMP", "TMP"):
+        candidates.append(os.environ.get(variable))
+    try:
+        candidates.append(tempfile.gettempdir())
+    except Exception:
+        pass
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        candidates.append(os.path.join(local, "Temp"))
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+    if windir:
+        candidates.append(os.path.join(windir, "Temp"))
+    return _normalise_folders(candidates)
+
+
+def _skip_folders(options) -> set:
+    """Folders pruned before descending: ignored, staging and temp folders."""
+    skip = _normalise_folders(getattr(options, "ignored_folders", None))
+    skip |= _normalise_folders(getattr(options, "staging_folders", None))
+    skip |= _system_temp_folders()
+    return skip
+
+
+def _should_skip_dir(parent: str, root: str, name: str, options, skip_folders=None) -> bool:
+    candidate = os.path.normpath(os.path.join(parent, name)).lower()
+    if skip_folders and candidate in skip_folders:
+        return True
     lowered = name.lower()
     if lowered in _ALWAYS_SKIP_DIRS:
         return True

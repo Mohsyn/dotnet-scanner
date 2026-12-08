@@ -22,7 +22,7 @@ def default_results_path() -> str:
     return os.path.join(config_dir(), "last-scan.json")
 
 
-def save_results(apps, roots, scan_state="complete", path=None) -> str:
+def save_results(apps, roots, scan_state="complete", path=None, folders_scanned=0) -> str:
     path = path or default_results_path()
     directory = os.path.dirname(path)
     if directory:
@@ -31,6 +31,7 @@ def save_results(apps, roots, scan_state="complete", path=None) -> str:
         "scanned_at": datetime.now(timezone.utc).isoformat(),
         "scan_state": scan_state,
         "roots": list(roots or []),
+        "folders_scanned": int(folders_scanned or 0),
         "apps": list(apps or []),
     }
     tmp = path + ".tmp"
@@ -57,5 +58,6 @@ def load_results(path=None):
         "scanned_at": str(data.get("scanned_at") or ""),
         "scan_state": str(data.get("scan_state") or "complete"),
         "roots": [str(root) for root in (data.get("roots") or [])],
+        "folders_scanned": int(data.get("folders_scanned") or 0),
         "apps": [app for app in apps if isinstance(app, dict)],
     }

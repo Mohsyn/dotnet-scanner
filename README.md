@@ -1,6 +1,8 @@
 # Dotnet Scanner
 
-![Dotnet Scanner logo](assets/dotnet-scanner.svg)
+<p align="center">
+  <img src="assets/dotnet-scanner.svg" alt="Dotnet Scanner logo" width="110">
+</p>
 
 A Windows desktop app (Python + PySide6) that scans the drives you select
 for deployed .NET applications, shows which .NET versions they need, lists
@@ -30,25 +32,29 @@ app uses.
 - **Right-click menus** everywhere: Explore folder, Copy path, and
   **Ignore from future searches**.
 - **Ignored Items tab**: everything you ignored, persisted in
-  `%LOCALAPPDATA%\DotnetScanner\ignored-items.json`. Ignored app folders
-  are pruned during future scans; ignored runtimes/SDKs stay hidden until
-  restored from this tab.
+  `%LOCALAPPDATA%\DotnetScanner\ignored-items.json`. **Add folders to
+  ignore** picks one or more folders (shown above the other ignored items)
+  and prunes them during future scans; ignored runtimes/SDKs stay hidden
+  until restored from this tab. The safe-delete staging folder and the
+  Windows temp folders are always skipped while scanning.
 - **Safe delete (move)**: moves unused version folders into a staging
   folder instead of deleting them. The default is `C:\DotnetScannerStaging`;
   your choice is saved in `%LOCALAPPDATA%\DotnetScanner\config.json`.
   Every move is also recorded in `dotnet-scanner-manifest.json` inside the
   staging folder.
 - **Deleted items tab**: history of every folder moved or permanently
-  deleted by the app. Moved entries have a checkbox and can be restored to
-  their original dotnet folder with **Restore selected**. Permanently
-  deleted entries remain as a record only.
+  deleted by the app, merged with the `dotnet-scanner-manifest.json` found
+  in `C:\DotnetScannerStaging` or your chosen staging folder (when it
+  exists). Moved entries have a checkbox and can be restored to their
+  original dotnet folder with **Restore selected**. Permanently deleted
+  entries remain as a record only.
 - **Delete** with a compact confirmation showing only the item count and
   total size. Runtime deletion is blocked unless a complete scan finished
   and the version is proven unused.
 - **Export CSV/JSON** report from the bottom of the Detected apps tab.
 - **Dashboard chips** (runtimes, SDKs, apps, candidates, ignored, drives)
-  with the number on a large second line, plus a **status bar** at the
-  bottom for scan/export/action messages.
+  with centered labels/values and drives shown as letters (e.g. `C D`),
+  plus a **status bar** at the bottom for scan/export/action messages.
 
 ## How "unused" is decided (exact-version matching)
 
@@ -99,12 +105,19 @@ the Dotnet Scanner logo is embedded as the app/exe icon).
 
 - All fixed drives are offered (ticked by default) in the scan dialog.
 - The Windows folder is skipped by default; system folders
-  ($Recycle.Bin, System Volume Information, Recovery) and the dotnet
-  install store itself are always skipped. Symlinks are not followed.
+  ($Recycle.Bin, System Volume Information, Recovery), the Windows/system
+  temp folders, the safe-delete staging folder, folders you added to the
+  ignore list, and the dotnet install store itself are always skipped.
+  Symlinks are not followed.
 - Single-file detection is a byte-pattern heuristic
   (.NETCoreApp,Version=vX.Y inside the .exe), labelled in the UI.
 - NativeAOT executables need no runtime and are not listed.
 - A cancelled scan leaves every status "Unknown" for safety.
+
+## License
+
+MIT License - free to use, modify, distribute and build on. See
+[LICENSE](LICENSE) for the full text.
 
 ## Tests
 

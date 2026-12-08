@@ -185,6 +185,23 @@ def manifest_path(staging_root) -> str:
     return os.path.join(staging_root, MANIFEST_NAME)
 
 
+def load_manifest(staging_root):
+    """Read the staging manifest entries, or an empty list if unusable."""
+    if not staging_root:
+        return []
+    path = manifest_path(staging_root)
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("entries")
+    if not isinstance(data, list):
+        return []
+    return [entry for entry in data if isinstance(entry, dict)]
+
+
 def append_manifest(staging_root, entry):
     """Append one entry to the staging manifest JSON list. Returns its path."""
     os.makedirs(staging_root, exist_ok=True)
