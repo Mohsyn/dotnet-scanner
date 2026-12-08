@@ -560,13 +560,13 @@ class MainWindow(QMainWindow):
         refresh_button = QPushButton("Refresh Versions")
         refresh_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
         refresh_button.setFixedWidth(220)
+        refresh_button.setFixedHeight(30)
         refresh_button.clicked.connect(lambda: self.refresh_installed())
         header_actions.addWidget(refresh_button)
         self.load_results_button = QPushButton("Load Previous Results")
-        self.load_results_button.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
-        )
+        self.load_results_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton))
         self.load_results_button.setFixedWidth(220)
+        self.load_results_button.setFixedHeight(30)
         self.load_results_button.setToolTip(
             "Reload the apps from the last drive scan without scanning again. "
             "Apps upgraded or moved since then will not be reflected."
@@ -596,7 +596,7 @@ class MainWindow(QMainWindow):
         root_layout.addLayout(toolbar)
 
         self.chips_layout = QHBoxLayout()
-        self.chips_layout.setSpacing(8)
+        self.chips_layout.setSpacing(10)
         root_layout.addLayout(self.chips_layout)
 
         self.tabs = QTabWidget()
@@ -605,10 +605,10 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_ignored_tab(), "Ignored Items")
         self.tabs.addTab(self._build_deleted_tab(), "Deleted items")
         self.tabs.setStyleSheet(
-            "QTabWidget::pane { border: 1px solid #d0d5dd; }"
+            "QTabWidget::pane { border: 0px solid #d0d5dd; }"
             "QTabBar::tab {"
-            "  font-size: 15px; font-weight: 600; padding: 9px 20px; margin-right: 3px;"
-            "  background: #d0d5dd; color: #344054; border: 1px solid #b8c0cc;"
+            "  font-size: 15px; font-weight: 600; padding: 10px 20px; margin-left: 5px;"
+            "  background: #909090; color: #344054; border: 0px solid #b8c0cc;"
             "  border-bottom: none; border-top-left-radius: 7px; border-top-right-radius: 7px;"
             "}"
             "QTabBar::tab:selected { background: #512bd4; color: #ffffff; border-color: #512bd4; }"
@@ -1176,7 +1176,7 @@ class MainWindow(QMainWindow):
             chip = QWidget()
             chip.setObjectName("chip")
             chip.setStyleSheet(
-                "QWidget#chip { background-color: #dfe3e9; border: 1px solid #cdd3db; border-radius: 9px; }"
+                "QWidget#chip { background-color: #686869; border: 0px solid #cdd3db; border-radius: 9px; }"
             )
             chip_layout = QVBoxLayout(chip)
             chip_layout.setContentsMargins(12, 6, 12, 8)
@@ -1184,11 +1184,11 @@ class MainWindow(QMainWindow):
             label_widget = QLabel(label.upper())
             label_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label_widget.setStyleSheet(
-                "color: #4b5565; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;"
+                "color: #ffffff; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;"
             )
             value_widget = QLabel(value)
             value_widget.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            value_widget.setStyleSheet("color: #1f2937; font-size: 22px; font-weight: 800;")
+            value_widget.setStyleSheet("color: #ffffff; font-size: 22px; font-weight: 800;")
             value_widget.setWordWrap(True)
             chip_layout.addWidget(label_widget)
             chip_layout.addWidget(value_widget)
