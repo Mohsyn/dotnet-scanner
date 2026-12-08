@@ -1480,8 +1480,11 @@ class MainWindow(QMainWindow):
             self._status("Cannot delete in-use runtime(s): " + "; ".join("{} {}".format(t.framework, t.version) for t in in_use))
             QMessageBox.warning(
                 self,
-                "In use - cannot delete",
-                "These selected versions are resolved to by at least one scanned app:\n\n" + names,
+                "In use - not safe",
+                "These selected versions are resolved to by at least one scanned app:\n\n"
+                + names
+                + "\n\nIt is not safe to move or delete them from here. If you really need to "
+                "remove one, delete it directly in Explorer, then press Refresh Versions.",
             )
             return False
         blocked = [t for t in targets if self._is_unmovable("runtime", t.framework, t.version)]
