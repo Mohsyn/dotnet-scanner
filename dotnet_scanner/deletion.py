@@ -7,14 +7,20 @@ Safety rules enforced here, independent of the UI:
   runtimes, the parent folder must equal the framework name.
 - The dotnet root itself, drive roots and arbitrary user folders can
   therefore never be passed to the recursive delete by mistake.
+
+Moves are transactional: if Windows refuses a move because a file is
+locked (or for any other reason), the source folder is left/restored in
+its original location and the caller can mark it as unmovable.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
 from datetime import datetime, timezone
+from uuid import uuid4
 
 
 def validate_delete_path(path, kind, framework=None, version=None):
@@ -61,23 +67,109 @@ def folder_size(path) -> int:
     return total
 
 
+def _is_cross_device(exc) -> bool:
+    return getattr(exc, "winerror", None) == 17 or getattr(exc, "errno", None) == errno.EXDEV
+
+
+def _restore_tree(source, target):
+    """Copy anything missing from source into target (used after a partial delete)."""
+    try:
+        os.makedirs(target, exist_ok=True)
+    except OSError:
+        return
+    for dirpath, _dirnames, filenames in os.walk(source, onerror=lambda _e: None):
+        rel = os.path.relpath(dirpath, source)
+        dest_dir = target if rel == "." else os.path.join(target, rel)
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+        except OSError:
+            continue
+        for name in filenames:
+            src_file = os.path.join(dirpath, name)
+            dst_file = os.path.join(dest_dir, name)
+            if os.path.exists(dst_file):
+                continue
+            try:
+                shutil.copy2(src_file, dst_file)
+            except OSError:
+                continue
+
+
+def _move_with_rollback(source, target):
+    """Move source to target; on failure leave source in its original state.
+
+    A same-volume rename is atomic and instantly fails if the folder is
+    locked. Across volumes we copy first and only remove the source after
+    the copy succeeded; if removing the source fails, the missing files
+    are copied back from the target before the target copy is discarded.
+    """
+    try:
+        os.rename(source, target)
+        return
+    except OSError as exc:
+        if not _is_cross_device(exc):
+            raise
+    try:
+        shutil.copytree(source, target, symlinks=True)
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    try:
+        shutil.rmtree(source)
+    except OSError:
+        _restore_tree(target, source)
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+
+
 def delete_version(path, kind, framework=None, version=None):
-    """Delete one validated version folder. Returns (ok, message)."""
+    """Permanently delete one validated version folder. Returns (ok, message).
+
+    The folder is first renamed to a temporary sibling, so a locked folder
+    is detected before any file is removed. If the recursive delete then
+    fails, the temporary folder is renamed back to its original location.
+    """
     ok, reason = validate_delete_path(path, kind, framework, version)
     if not ok:
         return False, reason
+    normalised = os.path.normpath(os.path.abspath(path))
+    parent = os.path.dirname(normalised)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+    temp = os.path.join(parent, ".dotnet-scanner-deleting-" + os.path.basename(normalised) + "-" + stamp)
     try:
-        shutil.rmtree(path)
+        os.rename(normalised, temp)
     except PermissionError:
         return False, (
-            "Permission denied while deleting " + path +
-            ". Re-run the app as Administrator to delete versions under Program Files."
+            "Permission denied while deleting " + normalised +
+            ". The folder may be in use, or Administrator rights are required "
+            "to delete versions under Program Files."
         )
     except OSError as exc:
-        return False, "Could not delete " + path + " (" + str(exc) + ")"
-    if os.path.exists(path):
-        return False, "Folder still exists after deletion attempt: " + path
-    return True, "Deleted " + path
+        return False, (
+            "Could not delete " + normalised + " because a file is in use or locked ("
+            + str(exc) + "). Nothing was removed."
+        )
+    try:
+        shutil.rmtree(temp)
+    except OSError as exc:
+        restored = False
+        try:
+            os.rename(temp, normalised)
+            restored = True
+        except OSError:
+            restored = False
+        if restored:
+            return False, (
+                "Could not delete " + normalised + " because a file is in use or locked ("
+                + str(exc) + "). The folder was restored to its original location."
+            )
+        return False, (
+            "Could not delete " + normalised + " (" + str(exc) + "). Some files may remain at "
+            + temp + "."
+        )
+    if os.path.exists(normalised):
+        return False, "Folder still exists after deletion attempt: " + normalised
+    return True, "Deleted " + normalised
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +224,8 @@ def move_version(path, kind, framework, version, staging_root):
     """Move one validated version folder into the staging folder.
 
     Returns (ok, message, entry_or_None). Never overwrites: if the target
-    already exists a timestamp suffix is added.
+    already exists a timestamp suffix is added. If the move fails for any
+    reason the source folder is restored in place before returning.
     """
     ok, reason = validate_delete_path(path, kind, framework, version)
     if not ok:
@@ -149,29 +242,40 @@ def move_version(path, kind, framework, version, staging_root):
         target = target + "-" + stamp
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        shutil.move(path, target)
+        _move_with_rollback(path, target)
     except PermissionError:
         return False, (
             "Permission denied while moving " + path +
-            ". Re-run the app as Administrator to move versions under Program Files."
+            ". The folder was left in place. It may be in use, or Administrator "
+            "rights are required to move versions under Program Files."
         ), None
     except OSError as exc:
-        return False, "Could not move " + path + " (" + str(exc) + ")", None
+        return False, (
+            "Could not move " + path + " because a file is in use or locked ("
+            + str(exc) + "). The folder was restored to its original location."
+        ), None
     if os.path.isdir(path):
-        # shutil.move across drives copies then deletes the source; remove
-        # any leftover so the version folder only exists in staging.
-        try:
-            shutil.rmtree(path)
-        except OSError:
-            pass
+        # If anything was left behind, put the full copy back and abort.
+        _restore_tree(target, path)
+        shutil.rmtree(target, ignore_errors=True)
+        return False, (
+            "Could not move " + path + " completely; the folder was restored to "
+            "its original location."
+        ), None
     entry = {
+        "id": uuid4().hex,
+        "action": "moved",
+        "status": "moved",
         "moved_at": datetime.now(timezone.utc).isoformat(),
         "kind": kind,
         "framework": framework or "",
         "version": version or "",
+        "name": (framework + " " + version).strip() if kind == "runtime" else ("SDK " + str(version)).strip(),
         "original_path": os.path.abspath(path),
         "staged_path": os.path.abspath(target),
         "size_bytes": size,
+        "restored_at": "",
+        "note": "",
     }
     try:
         append_manifest(staging_root, entry)
@@ -182,3 +286,28 @@ def move_version(path, kind, framework, version, staging_root):
         ), entry
     return True, "Moved " + os.path.abspath(path) + " -> " + os.path.abspath(target), entry
 
+
+def restore_moved_entry(entry):
+    """Move a staged folder back to its original path. Returns (ok, message)."""
+    original = str(entry.get("original_path") or "")
+    staged = str(entry.get("staged_path") or "")
+    if not original or not staged:
+        return False, "This history entry is missing the original or staged path."
+    if not os.path.isdir(staged):
+        return False, "The staged folder no longer exists: " + staged
+    if os.path.exists(original):
+        return False, "The original location already exists, so it cannot be restored: " + original
+    try:
+        os.makedirs(os.path.dirname(original), exist_ok=True)
+        _move_with_rollback(staged, original)
+    except PermissionError:
+        return False, (
+            "Permission denied while restoring " + staged + " -> " + original +
+            ". The staged folder was left in place. Re-run as Administrator if needed."
+        )
+    except OSError as exc:
+        return False, (
+            "Could not restore " + staged + " -> " + original + " (" + str(exc) + "). "
+            "The staged folder was left in place."
+        )
+    return True, "Restored " + staged + " -> " + original

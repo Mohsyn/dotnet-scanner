@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 import threading
 import traceback
 from datetime import datetime, timezone
@@ -23,12 +22,12 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMainWindow,
     QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -42,11 +41,14 @@ except Exception:  # pragma: no cover
     QSvgRenderer = None
 
 from .analysis import UsageInfo, analyse, apps_targeting_band
-from .deletion import delete_version, folder_size, move_version
+from .config import get_staging_dir, set_staging_dir
+from .deletion import delete_version, folder_size, move_version, restore_moved_entry
 from .exporter import write_csv_report, write_json_report
+from .history import add_history_entry, load_history, new_entry, update_history_entry
 from .ignored import add_ignored, default_ignored_path, ignored_app_folders, load_ignored, remove_ignored
 from .installed import enumerate_installed
 from .models import AppRequirement, DotNetApp, IgnoredItem
+from .results import load_results, save_results
 from .scanner import ScanOptions, enumerate_fixed_drives, scan_paths
 from .versions import runtime_key
 
@@ -127,31 +129,36 @@ class ScanWorker(QObject):
 
 
 class DeletePreviewDialog(QDialog):
+    """Confirm a permanent delete with just a count and total size."""
+
     def __init__(self, parent, title, items, warning_text, action="Delete"):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setModal(True)
-        self.resize(720, 420)
+        self.resize(520, 250)
+        self.count = len(items)
+        total = 0
+        for _label, path in items:
+            total += folder_size(path) if path and os.path.isdir(path) else 0
         layout = QVBoxLayout(self)
         warning = QLabel(warning_text)
         warning.setWordWrap(True)
         layout.addWidget(warning)
-        self.list_widget = QListWidget()
-        total = 0
-        for label, path in items:
-            size = folder_size(path) if path and os.path.isdir(path) else 0
-            total += size
-            self.list_widget.addItem(label + "\n" + path + "  (" + format_bytes(size) + ")")
-        layout.addWidget(self.list_widget)
-        self.total_label = QLabel("Total size: " + format_bytes(total))
-        layout.addWidget(self.total_label)
+        summary = QLabel(
+            "<b>{} item(s)</b> will be permanently deleted.<br>Total size: <b>{}</b>".format(
+                self.count, format_bytes(total)
+            )
+        )
+        summary.setWordWrap(True)
+        summary.setStyleSheet("font-size: 14px; padding: 8px 0;")
+        layout.addWidget(summary)
         self.confirm_check = QCheckBox(
             "I understand these version folders will be permanently deleted."
         )
         layout.addWidget(self.confirm_check)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         ok_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        ok_button.setText(action)
+        ok_button.setText("{} {} item(s)".format(action, self.count))
         ok_button.setEnabled(False)
         self.confirm_check.toggled.connect(lambda checked: ok_button.setEnabled(checked))
         self.buttons.accepted.connect(self.accept)
@@ -160,26 +167,29 @@ class DeletePreviewDialog(QDialog):
 
 
 class SafeDeleteDialog(QDialog):
-    """Preview for the safe-delete (move to staging folder) action."""
+    """Confirm moving folders to staging with just a count and total size."""
 
     def __init__(self, parent, items, warning_text, default_dir):
         super().__init__(parent)
         self.setWindowTitle("Safe delete - move to staging folder")
         self.setModal(True)
-        self.resize(740, 460)
+        self.resize(580, 330)
+        self.count = len(items)
+        total = 0
+        for _label, path in items:
+            total += folder_size(path) if path and os.path.isdir(path) else 0
         layout = QVBoxLayout(self)
         warning = QLabel(warning_text)
         warning.setWordWrap(True)
         layout.addWidget(warning)
-        self.list_widget = QListWidget()
-        total = 0
-        for label, path in items:
-            size = folder_size(path) if path and os.path.isdir(path) else 0
-            total += size
-            self.list_widget.addItem(label + "\n" + path + "  (" + format_bytes(size) + ")")
-        layout.addWidget(self.list_widget)
-        self.total_label = QLabel("Total size: " + format_bytes(total))
-        layout.addWidget(self.total_label)
+        summary = QLabel(
+            "<b>{} item(s)</b> will be moved to the staging folder.<br>Total size: <b>{}</b>".format(
+                self.count, format_bytes(total)
+            )
+        )
+        summary.setWordWrap(True)
+        summary.setStyleSheet("font-size: 14px; padding: 8px 0;")
+        layout.addWidget(summary)
         picker_row = QHBoxLayout()
         picker_row.addWidget(QLabel("Move to staging folder:"))
         self.path_edit = QLineEdit(default_dir)
@@ -189,10 +199,9 @@ class SafeDeleteDialog(QDialog):
         picker_row.addWidget(browse_button)
         layout.addLayout(picker_row)
         note = QLabel(
-            "Nothing is deleted. Each folder is moved into the staging folder and a record "
-            "(original path, staged path, date/time, size) is appended to "
-            "dotnet-scanner-manifest.json inside that folder, so you can inspect and delete "
-            "the staged folders yourself later."
+            "Nothing is deleted. Each folder is moved into the staging folder and recorded "
+            "in the Deleted items tab and dotnet-scanner-manifest.json, so you can restore "
+            "or delete it later."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -202,7 +211,7 @@ class SafeDeleteDialog(QDialog):
         layout.addWidget(self.confirm_check)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.move_button = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self.move_button.setText("Move to staging")
+        self.move_button.setText("Move {} item(s)".format(self.count))
         self.move_button.setEnabled(False)
         self.confirm_check.toggled.connect(lambda checked: self.move_button.setEnabled(checked))
         self.buttons.accepted.connect(self.accept)
@@ -340,8 +349,10 @@ class MainWindow(QMainWindow):
         self.thread = None
         self.worker = None
         self.ignored = load_ignored()
+        self.history = load_history()
         self._populating = False
-        self._staging_dir = os.path.join(tempfile.gettempdir(), "DotnetScannerStaging")
+        self._unmovable = set()
+        self._staging_dir = get_staging_dir()
         self._all_tables = []
         self.scan_dialog = None
         self._build_ui()
@@ -365,29 +376,42 @@ class MainWindow(QMainWindow):
         self.logo_label.setFixedSize(48, 48)
         header.addWidget(self.logo_label)
         titles = QVBoxLayout()
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         title_label = QLabel("Dotnet Scanner")
         title_font = title_label.font()
         title_font.setBold(True)
         title_font.setPointSize(16)
         title_label.setFont(title_font)
-        titles.addWidget(title_label)
+        title_row.addWidget(title_label)
+        by_label = QLabel("by mohsyn")
+        by_font = by_label.font()
+        by_font.setPointSize(9)
+        by_font.setItalic(True)
+        by_label.setFont(by_font)
+        by_label.setStyleSheet("color: #667085;")
+        title_row.addWidget(by_label, 0, Qt.AlignmentFlag.AlignBottom)
+        title_row.addStretch(1)
+        titles.addLayout(title_row)
         subtitle = QLabel("Find deployed .NET apps, see which versions they use, clean up unused ones.")
         subtitle.setStyleSheet("color: #667085;")
         titles.addWidget(subtitle)
+        github_link = QLabel(
+            '<a href="https://github.com/Mohsyn/dotnet-scanner">github.com/Mohsyn/dotnet-scanner</a>'
+        )
+        github_link.setOpenExternalLinks(True)
+        github_link.setStyleSheet("color: #1d4ed8;")
+        titles.addWidget(github_link)
         header.addLayout(titles)
         header.addStretch(1)
-        self.sortable_check = QCheckBox("Sortable columns")
-        self.sortable_check.setChecked(True)
-        self.sortable_check.setToolTip("Toggle column sorting on all tables. Columns are always resizable by dragging their borders.")
-        self.sortable_check.toggled.connect(self._apply_sortable)
-        header.addWidget(self.sortable_check)
-        refresh_button = QPushButton("Refresh installed versions")
+        refresh_button = QPushButton("Refresh Versions")
+        refresh_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_BrowserReload))
         refresh_button.clicked.connect(lambda: self.refresh_installed())
         header.addWidget(refresh_button)
         root_layout.addLayout(header)
 
         toolbar = QHBoxLayout()
-        self.scan_button = QPushButton("Scan drives  \u25bc")
+        self.scan_button = QPushButton("Scan drives  \u25b6")
         self.scan_button.setMinimumHeight(48)
         self.scan_button.setMinimumWidth(210)
         self.scan_button.setStyleSheet(
@@ -396,6 +420,17 @@ class MainWindow(QMainWindow):
         self.scan_button.setToolTip("Open the scan dialog: pick drives and options, then start the scan.")
         self.scan_button.clicked.connect(self._open_scan_dialog)
         toolbar.addWidget(self.scan_button)
+        self.load_results_button = QPushButton("Load Previous Results")
+        self.load_results_button.setMinimumHeight(48)
+        self.load_results_button.setStyleSheet(
+            "QPushButton { font-size: 13px; font-weight: 600; padding: 10px 18px; border-radius: 8px; }"
+        )
+        self.load_results_button.setToolTip(
+            "Reload the apps from the last drive scan without scanning again. "
+            "Apps upgraded or moved since then will not be reflected."
+        )
+        self.load_results_button.clicked.connect(self.load_previous_results)
+        toolbar.addWidget(self.load_results_button)
         hint = QLabel("Opens scan options, drives and progress in a dialog.")
         hint.setStyleSheet("color: #667085;")
         toolbar.addWidget(hint)
@@ -403,13 +438,24 @@ class MainWindow(QMainWindow):
         root_layout.addLayout(toolbar)
 
         self.chips_layout = QHBoxLayout()
-        self.chips_layout.addStretch(1)
+        self.chips_layout.setSpacing(8)
         root_layout.addLayout(self.chips_layout)
 
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_installed_tab(), "Installed versions")
         self.tabs.addTab(self._build_apps_tab(), "Detected apps")
         self.tabs.addTab(self._build_ignored_tab(), "Ignored Items")
+        self.tabs.addTab(self._build_deleted_tab(), "Deleted items")
+        self.tabs.setStyleSheet(
+            "QTabWidget::pane { border: 1px solid #d0d5dd; }"
+            "QTabBar::tab {"
+            "  font-size: 15px; font-weight: 600; padding: 9px 20px; margin-right: 3px;"
+            "  background: #eef2f7; color: #475467; border: 1px solid #d0d5dd;"
+            "  border-bottom: none; border-top-left-radius: 7px; border-top-right-radius: 7px;"
+            "}"
+            "QTabBar::tab:selected { background: #1d4ed8; color: #ffffff; }"
+            "QTabBar::tab:hover:!selected { background: #dbe4ff; color: #1e3a5f; }"
+        )
         root_layout.addWidget(self.tabs, 1)
 
         self.setStyleSheet(
@@ -446,21 +492,12 @@ class MainWindow(QMainWindow):
         if not self._populating:
             table._sort_state = (column, order)
 
-    def _apply_sortable(self, checked):
-        for table in self._all_tables:
-            table.setSortingEnabled(checked)
-            if checked:
-                col, order = getattr(table, "_sort_state", (1, Qt.SortOrder.AscendingOrder))
-                table.sortItems(col, order)
-        self._status("Column sorting " + ("enabled (click a column header)" if checked else "disabled") + ".")
-
     def _finish_populate(self, table):
         self._populating = False
-        if self.sortable_check.isChecked():
-            table.setSortingEnabled(True)
-            col, order = getattr(table, "_sort_state", table._default_sort)
-            table.sortItems(col, order)
-            table.setSortingEnabled(True)
+        table.setSortingEnabled(True)
+        col, order = getattr(table, "_sort_state", table._default_sort)
+        table.sortItems(col, order)
+        table.setSortingEnabled(True)
 
     def _begin_populate(self, table):
         self._populating = True
@@ -524,7 +561,7 @@ class MainWindow(QMainWindow):
         runtime_layout.addLayout(runtime_buttons)
         layout.addWidget(runtime_group, 3)
 
-        sdk_group = QGroupBox("Installed SDKs (listed separately - deployed apps do not use SDKs at runtime)")
+        sdk_group = QGroupBox("Installed SDKs")
         sdk_layout = QVBoxLayout(sdk_group)
         self.sdk_table = self._make_table(
             ["", "Version", "Band", "Apps targeting band", "Status", "Path", "Source"], stretch_col=5
@@ -623,6 +660,42 @@ class MainWindow(QMainWindow):
         layout.addLayout(buttons)
         return page
 
+    def _build_deleted_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        info = QLabel(
+            "History of folders moved to the staging folder or permanently deleted by Dotnet Scanner. "
+            "Moved folders can be restored: tick the checkbox and press Restore selected. Permanently "
+            "deleted folders are kept here as a record only and cannot be restored."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        self.deleted_table = self._make_table(
+            [
+                "", "Action", "Kind", "Name", "Framework", "Version",
+                "Original path", "Staged path", "Size", "Status", "Date",
+            ],
+            stretch_col=6,
+        )
+        self.deleted_table.cellDoubleClicked.connect(lambda r, _c: self._explore_deleted_row(r))
+        self.deleted_table.customContextMenuRequested.connect(
+            lambda pos: self._show_context_menu(self.deleted_table, pos, "deleted")
+        )
+        layout.addWidget(self.deleted_table, 1)
+        buttons = QHBoxLayout()
+        b = QPushButton("Restore selected")
+        b.clicked.connect(self.restore_selected_deleted)
+        buttons.addWidget(b)
+        b = QPushButton("Explore selected folder")
+        b.clicked.connect(self.explore_selected_deleted)
+        buttons.addWidget(b)
+        b = QPushButton("Refresh history")
+        b.clicked.connect(self.reload_history)
+        buttons.addWidget(b)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        return page
+
     # -- population ----------------------------------------------------------
 
     def _ignored_runtime_keys(self):
@@ -659,13 +732,24 @@ class MainWindow(QMainWindow):
             self._populate_sdks()
             self._populate_apps()
             self._populate_ignored()
+            self._populate_deleted()
             self._update_chips()
         finally:
             QApplication.restoreOverrideCursor()
 
+    def _is_unmovable(self, kind, framework, version):
+        key = (kind, (framework or "").strip().lower(), (version or "").strip().lower())
+        return key in self._unmovable
+
+    def _mark_unmovable(self, kind, framework, version):
+        key = (kind, (framework or "").strip().lower(), (version or "").strip().lower())
+        self._unmovable.add(key)
+
     def _runtime_status(self, runtime):
         key = runtime_key(runtime.framework, runtime.version)
         used_by = self.usage.used_by.get(key, 0)
+        if self._is_unmovable("runtime", runtime.framework, runtime.version):
+            return "Unmovable (locked) - delete directly", str(used_by) if used_by else "-", RED
         if self.scan_state == "none":
             return "Not scanned yet", "", GREY
         if self.scan_state == "incomplete":
@@ -707,7 +791,13 @@ class MainWindow(QMainWindow):
                 self._set_item(self.sdk_table, row, 1, sdk.version, index=row)
                 self._set_item(self.sdk_table, row, 2, sdk.band, index=row)
                 self._set_item(self.sdk_table, row, 3, band_count, index=row, numeric=True)
-                self._set_item(self.sdk_table, row, 4, "Unknown - deployed scan cannot tell", index=row, colour=GREY, tooltip="Deployed apps do not use an SDK at runtime")
+                if self._is_unmovable("sdk", "", sdk.version):
+                    sdk_status, sdk_colour = "Unmovable (locked) - delete directly", RED
+                    sdk_tooltip = "A previous move/delete failed; the folder is locked or access was denied."
+                else:
+                    sdk_status, sdk_colour = "Unknown - deployed scan cannot tell", GREY
+                    sdk_tooltip = "Deployed apps do not use an SDK at runtime"
+                self._set_item(self.sdk_table, row, 4, sdk_status, index=row, colour=sdk_colour, tooltip=sdk_tooltip)
                 self._set_item(self.sdk_table, row, 5, sdk.path, index=row, tooltip=sdk.path)
                 self._set_item(self.sdk_table, row, 6, sdk.source, index=row, tooltip=sdk.source)
         finally:
@@ -760,6 +850,42 @@ class MainWindow(QMainWindow):
         finally:
             self._finish_populate(self.ignored_table)
 
+    def reload_history(self):
+        self.history = load_history()
+        self._populate_deleted()
+
+    def _populate_deleted(self):
+        self._begin_populate(self.deleted_table)
+        try:
+            self.deleted_table.setRowCount(len(self.history))
+            for row, entry in enumerate(self.history):
+                action = str(entry.get("action") or "")
+                status = str(entry.get("status") or action)
+                if action == "moved" and status == "moved":
+                    status_text, colour = "Moved - restorable", ORANGE
+                elif status == "restored":
+                    status_text, colour = "Restored", GREEN
+                elif action == "deleted":
+                    status_text, colour = "Deleted - cannot restore", RED
+                else:
+                    status_text, colour = status.title(), GREY
+                self._check_item(self.deleted_table, row, row)
+                self._set_item(self.deleted_table, row, 1, action.title(), index=row)
+                self._set_item(self.deleted_table, row, 2, entry.get("kind", ""), index=row)
+                self._set_item(self.deleted_table, row, 3, entry.get("name", ""), index=row, tooltip=entry.get("name", ""))
+                self._set_item(self.deleted_table, row, 4, entry.get("framework", ""), index=row)
+                self._set_item(self.deleted_table, row, 5, entry.get("version", ""), index=row)
+                original = entry.get("original_path", "")
+                staged = entry.get("staged_path", "")
+                self._set_item(self.deleted_table, row, 6, original, index=row, tooltip=original)
+                self._set_item(self.deleted_table, row, 7, staged, index=row, tooltip=staged)
+                self._set_item(self.deleted_table, row, 8, format_bytes(entry.get("size_bytes") or 0), index=row)
+                self._set_item(self.deleted_table, row, 9, status_text, index=row, colour=colour, bold=True)
+                moved_at = str(entry.get("moved_at") or "").replace("T", " ")
+                self._set_item(self.deleted_table, row, 10, moved_at[:19], index=row)
+        finally:
+            self._finish_populate(self.deleted_table)
+
     def _update_chips(self):
         while self.chips_layout.count():
             child = self.chips_layout.takeAt(0)
@@ -784,12 +910,22 @@ class MainWindow(QMainWindow):
             ("Drives scanned", ", ".join(self.last_roots) if self.last_roots else "-"),
         ]
         for label, value in chips:
-            chip = QLabel("<b>{}:</b> {}".format(label, value))
-            chip.setStyleSheet(
-                "QLabel { background-color: #e0e7ff; color: #1e3a5f; border-radius: 10px; padding: 4px 12px; font-size: 12px; }"
+            chip = QWidget()
+            chip.setObjectName("chip")
+            chip.setStyleSheet("QWidget#chip { background-color: #e0e7ff; border-radius: 10px; }")
+            chip_layout = QVBoxLayout(chip)
+            chip_layout.setContentsMargins(12, 6, 12, 8)
+            chip_layout.setSpacing(0)
+            label_widget = QLabel(label.upper())
+            label_widget.setStyleSheet(
+                "color: #475467; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;"
             )
-            self.chips_layout.addWidget(chip)
-        self.chips_layout.addStretch(1)
+            value_widget = QLabel(value)
+            value_widget.setStyleSheet("color: #1e3a5f; font-size: 22px; font-weight: 800;")
+            value_widget.setWordWrap(True)
+            chip_layout.addWidget(label_widget)
+            chip_layout.addWidget(value_widget)
+            self.chips_layout.addWidget(chip, 1)
 
     # -- filtering -----------------------------------------------------------
 
@@ -883,6 +1019,66 @@ class MainWindow(QMainWindow):
         if indices:
             self._open_path(self.ignored[indices[0]].path)
 
+    def _deleted_path(self, entry):
+        staged = str(entry.get("staged_path") or "")
+        if staged and os.path.exists(staged):
+            return staged
+        return str(entry.get("original_path") or "")
+
+    def _explore_deleted_row(self, row):
+        idx = self._row_source_index(self.deleted_table, row)
+        if 0 <= idx < len(self.history):
+            self._open_path(self._deleted_path(self.history[idx]))
+
+    def explore_selected_deleted(self):
+        indices = self._target_source_indices(self.deleted_table)
+        if indices:
+            idx = indices[0]
+            if 0 <= idx < len(self.history):
+                self._open_path(self._deleted_path(self.history[idx]))
+
+    def restore_selected_deleted(self):
+        indices = self._target_source_indices(self.deleted_table)
+        if not indices:
+            self._status("Nothing selected to restore.")
+            QMessageBox.information(self, "Nothing selected", "Tick the checkbox or select a history row first.")
+            return
+        restored = 0
+        skipped = 0
+        failures = []
+        for idx in sorted(set(indices)):
+            if idx < 0 or idx >= len(self.history):
+                continue
+            entry = self.history[idx]
+            if entry.get("action") != "moved" or entry.get("status") == "restored":
+                skipped += 1
+                continue
+            ok, message = restore_moved_entry(entry)
+            if ok:
+                restored += 1
+                update_history_entry(
+                    entry.get("id"),
+                    status="restored",
+                    restored_at=datetime.now(timezone.utc).isoformat(),
+                    note=message,
+                )
+            else:
+                failures.append(message)
+        self.reload_history()
+        self.refresh_installed()
+        parts = ["Restored {} item(s).".format(restored)]
+        if skipped:
+            parts.append(
+                "Skipped {} item(s) that were permanently deleted or already restored.".format(skipped)
+            )
+        if failures:
+            parts.append(
+                "{} item(s) could not be restored:\n{}".format(len(failures), "\n".join(failures))
+            )
+        text = "\n\n".join(parts)
+        self._status(text.replace("\n", " "))
+        QMessageBox.information(self, "Restore finished", text)
+
     # -- context menu / ignore ------------------------------------------------
 
     def _show_context_menu(self, table, pos, kind):
@@ -897,6 +1093,10 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         if kind == "ignored":
             restore_action = menu.addAction("Restore from Ignored Items")
+            ignore_action = None
+        elif kind == "deleted":
+            restore_action = menu.addAction("Restore selected")
+            ignore_action = None
         else:
             restore_action = None
             ignore_action = menu.addAction("Ignore from future searches")
@@ -911,8 +1111,11 @@ class MainWindow(QMainWindow):
                 QApplication.clipboard().setText(path)
                 self._status("Copied path: " + path)
         elif restore_action is not None and chosen == restore_action:
-            self.restore_selected_ignored()
-        elif restore_action is None and chosen == ignore_action:
+            if kind == "deleted":
+                self.restore_selected_deleted()
+            else:
+                self.restore_selected_ignored()
+        elif ignore_action is not None and chosen == ignore_action:
             self.ignore_selected(table, kind)
 
     def _explore_from_table(self, table, kind):
@@ -928,6 +1131,9 @@ class MainWindow(QMainWindow):
             self._open_path(self.apps[idx].folder)
         elif kind == "ignored":
             self._open_path(self.ignored[idx].path)
+        elif kind == "deleted":
+            if 0 <= idx < len(self.history):
+                self._open_path(self._deleted_path(self.history[idx]))
 
     def _path_from_table(self, table, kind):
         indices = self._target_source_indices(table)
@@ -942,6 +1148,10 @@ class MainWindow(QMainWindow):
             return self.apps[idx].folder
         if kind == "ignored":
             return self.ignored[idx].path
+        if kind == "deleted":
+            if 0 <= idx < len(self.history):
+                return self._deleted_path(self.history[idx])
+            return ""
         return ""
 
     def _app_snapshot(self, app):
@@ -1082,6 +1292,75 @@ class MainWindow(QMainWindow):
 
     # -- scan dialog / worker --------------------------------------------------
 
+    def load_previous_results(self):
+        data = load_results()
+        if not data or not data.get("apps"):
+            self._status("No previous scan results were found.")
+            QMessageBox.information(
+                self,
+                "No previous results",
+                "No previous scan results were found yet. Run a drive scan first; the results are saved automatically.",
+            )
+            return
+        scanned_at = str(data.get("scanned_at") or "").replace("T", " ")[:19] or "an earlier time"
+        roots = ", ".join(data.get("roots") or []) or "unknown drives"
+        answer = QMessageBox.question(
+            self,
+            "Load previous results",
+            "These results are from the scan on {} of {}.\n\n"
+            "Apps may have been upgraded, moved, or uninstalled since then, and those changes "
+            "will NOT be reflected. Load the previous results anyway?".format(scanned_at, roots),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self._status("Loading previous results cancelled.")
+            return
+        snapshots = data.get("apps") or []
+        missing = []
+        apps = []
+        for snap in snapshots:
+            folder = str(snap.get("folder") or "")
+            present = bool(folder) and os.path.isdir(folder)
+            if present:
+                markers = [
+                    str(snap.get(key) or "")
+                    for key in ("executable_path", "runtimeconfig_path", "deps_path")
+                ]
+                markers = [marker for marker in markers if marker]
+                if markers and not any(os.path.exists(marker) for marker in markers):
+                    present = False
+            if not present:
+                missing.append(str(snap.get("name") or folder or "unknown app"))
+                continue
+            apps.append(self._app_from_snapshot(snap))
+        if missing:
+            shown = "\n".join(missing[:20])
+            if len(missing) > 20:
+                shown += "\n... and {} more".format(len(missing) - 20)
+            QMessageBox.warning(
+                self,
+                "Some items are missing",
+                "{} of {} app folder(s) from the previous scan are no longer present on disk:\n\n"
+                "{}\n\nThey will be omitted from the loaded results.".format(
+                    len(missing), len(snapshots), shown
+                ),
+            )
+        self.apps = apps
+        self.last_roots = list(data.get("roots") or [])
+        self.scan_state = data.get("scan_state") or "complete"
+        if self.scan_state not in ("complete", "incomplete"):
+            self.scan_state = "complete"
+        self.usage = analyse(self.apps, self.runtimes)
+        self._populate_runtimes()
+        self._populate_sdks()
+        self._populate_apps()
+        self._update_chips()
+        text = "Loaded previous results from {}: {} app(s).".format(scanned_at, len(apps))
+        if missing:
+            text += " {} app folder(s) were missing and omitted.".format(len(missing))
+        self._status(text)
+
     def _open_scan_dialog(self):
         if self.scan_dialog is None:
             self.scan_dialog = ScanDialog(self, self.drives)
@@ -1146,6 +1425,14 @@ class MainWindow(QMainWindow):
         ]
         self.scan_state = "incomplete" if cancelled else "complete"
         self.usage = analyse(self.apps, self.runtimes)
+        try:
+            save_results(
+                [self._app_snapshot(app) for app in self.apps],
+                self.last_roots,
+                self.scan_state,
+            )
+        except OSError:
+            pass
         self._cleanup_thread()
         if cancelled:
             text = "Scan cancelled. {} app(s) found so far; statuses are Unknown because the scan is incomplete.".format(len(self.apps))
@@ -1197,6 +1484,37 @@ class MainWindow(QMainWindow):
                 "These selected versions are resolved to by at least one scanned app:\n\n" + names,
             )
             return False
+        blocked = [t for t in targets if self._is_unmovable("runtime", t.framework, t.version)]
+        if blocked:
+            names = "\n".join("{} {}".format(t.framework, t.version) for t in blocked)
+            self._status("Cannot move/delete unmovable runtime(s): " + "; ".join("{} {}".format(t.framework, t.version) for t in blocked))
+            QMessageBox.warning(
+                self,
+                "Unmovable - not safe",
+                "These items are marked unmovable because a previous move or delete failed (a file may be locked, or Windows denied access):\n\n"
+                + names
+                + "\n\nIt is not safe to move or delete them from here. You can delete them directly in Explorer, then press Refresh Versions.",
+            )
+            return False
+        return True
+
+    def _check_sdk_targets(self, targets):
+        if not targets:
+            self._status("Nothing selected. Tick a checkbox or select an SDK row first.")
+            QMessageBox.information(self, "Nothing selected", "Tick the checkbox or select an SDK row first.")
+            return False
+        blocked = [t for t in targets if self._is_unmovable("sdk", "", t.version)]
+        if blocked:
+            names = "\n".join("SDK " + t.version for t in blocked)
+            self._status("Cannot move/delete unmovable SDK(s): " + "; ".join("SDK " + t.version for t in blocked))
+            QMessageBox.warning(
+                self,
+                "Unmovable - not safe",
+                "These items are marked unmovable because a previous move or delete failed (a file may be locked, or Windows denied access):\n\n"
+                + names
+                + "\n\nIt is not safe to move or delete them from here. You can delete them directly in Explorer, then press Refresh Versions.",
+            )
+            return False
         return True
 
     def delete_selected_runtimes(self):
@@ -1205,7 +1523,6 @@ class MainWindow(QMainWindow):
             return
         items = [("{} {}".format(t.framework, t.version), t.path) for t in targets]
         warning = (
-            "The following runtime version folders will be permanently deleted from disk. "
             "No scanned app resolves to these exact versions, so apps that need that framework "
             "will roll forward to the lowest remaining compatible version. "
             "Deleting under Program Files needs Administrator rights."
@@ -1215,8 +1532,20 @@ class MainWindow(QMainWindow):
             return
         results = []
         for target in targets:
+            size = folder_size(target.path)
             ok, message = delete_version(target.path, "runtime", target.framework, target.version)
             results.append(("OK: " if ok else "FAILED: ") + message)
+            if ok:
+                add_history_entry(
+                    new_entry(
+                        "deleted", "runtime", target.framework, target.version,
+                        "{} {}".format(target.framework, target.version), target.path,
+                        size_bytes=size, status="deleted",
+                    )
+                )
+            elif os.path.isdir(target.path):
+                self._mark_unmovable("runtime", target.framework, target.version)
+        self.reload_history()
         self._status("Deletion finished. " + results[0] if results else "Deletion finished.")
         QMessageBox.information(self, "Deletion finished", "\n".join(results))
         self.refresh_installed()
@@ -1228,39 +1557,45 @@ class MainWindow(QMainWindow):
         items = [("{} {}".format(t.framework, t.version), t.path) for t in targets]
         warning = (
             "Safe delete moves (does not delete) these unused runtime folders into a staging "
-            "folder you choose, so you can test that nothing breaks and delete them yourself later."
+            "folder you choose, so you can test that nothing breaks and restore or delete them later."
         )
         self._run_safe_delete("runtime", [(t.framework, t.version, t.path) for t in targets], items, warning)
 
     def delete_selected_sdks(self):
         targets = self._sdk_targets()
-        if not targets:
-            self._status("Nothing selected. Tick a checkbox or select an SDK row first.")
-            QMessageBox.information(self, "Nothing selected", "Tick the checkbox or select an SDK row first.")
+        if not self._check_sdk_targets(targets):
             return
         items = [("SDK " + t.version, t.path) for t in targets]
         warning = (
             "WARNING: a deployed-app scan cannot tell whether an SDK is in use, because apps do "
             "not need an SDK at runtime. Only delete an SDK if you no longer build .NET projects "
-            "with it. These SDK version folders will be permanently deleted. "
-            "Deleting under Program Files needs Administrator rights."
+            "with it. Deleting under Program Files needs Administrator rights."
         )
         dialog = DeletePreviewDialog(self, "Preview SDK deletion", items, warning)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         results = []
         for target in targets:
+            size = folder_size(target.path)
             ok, message = delete_version(target.path, "sdk", None, target.version)
             results.append(("OK: " if ok else "FAILED: ") + message)
+            if ok:
+                add_history_entry(
+                    new_entry(
+                        "deleted", "sdk", "", target.version, "SDK " + target.version,
+                        target.path, size_bytes=size, status="deleted",
+                    )
+                )
+            elif os.path.isdir(target.path):
+                self._mark_unmovable("sdk", "", target.version)
+        self.reload_history()
         self._status("SDK deletion finished. " + results[0] if results else "SDK deletion finished.")
         QMessageBox.information(self, "Deletion finished", "\n".join(results))
         self.refresh_installed()
 
     def safe_delete_selected_sdks(self):
         targets = self._sdk_targets()
-        if not targets:
-            self._status("Nothing selected. Tick a checkbox or select an SDK row first.")
-            QMessageBox.information(self, "Nothing selected", "Tick the checkbox or select an SDK row first.")
+        if not self._check_sdk_targets(targets):
             return
         items = [("SDK " + t.version, t.path) for t in targets]
         warning = (
@@ -1279,16 +1614,25 @@ class MainWindow(QMainWindow):
             self._status("Safe delete cancelled: no staging folder selected.")
             QMessageBox.warning(self, "No staging folder", "Choose a staging folder to move the items into.")
             return
-        self._staging_dir = staging
+        try:
+            self._staging_dir = set_staging_dir(staging)
+        except OSError:
+            self._staging_dir = staging
         results = []
         moved = 0
         for framework, version, path in targets:
-            ok, message, _entry = move_version(path, kind, framework, version, staging)
+            ok, message, entry = move_version(path, kind, framework, version, staging)
             if ok:
                 moved += 1
+                if entry:
+                    add_history_entry(entry)
+            else:
+                if os.path.isdir(path):
+                    self._mark_unmovable(kind, framework, version)
             results.append(("OK: " if ok else "FAILED: ") + message)
         manifest = os.path.join(staging, "dotnet-scanner-manifest.json")
         summary = "Safe delete finished: moved {} item(s) to {}. Manifest: {}".format(moved, staging, manifest)
+        self.reload_history()
         self._status(summary)
         QMessageBox.information(self, "Safe delete finished", summary + "\n\n" + "\n".join(results))
         self.refresh_installed()

@@ -10,36 +10,45 @@ app uses.
 
 ## Features
 
-- **Installed versions** from `dotnet --list-runtimes%% / `dotnet --list-sdks%%
+- **Installed versions** from `dotnet --list-runtimes` / `dotnet --list-sdks`
   merged with a folder scan of the known dotnet roots.
-- **Drive scan** (big "Scan drives" button opens a dialog with drives,
-  options and progress): deployed apps via `*.runtimeconfig.json%%,
-  else `*.deps.json%%, else a single-file .exe probe. Apps are
-  resolved against installed versions with real .NET roll-forward rules;
-  a runtime is **In use** only if some app actually resolves to that exact
-  version, otherwise **Not used - deletion candidate**.
+- **Drive scan** (big **Scan drives ▶** button opens a dialog with drives,
+  options and progress): deployed apps via `*.runtimeconfig.json`, else
+  `*.deps.json`, else a single-file .exe probe. Apps are resolved against
+  installed versions with real .NET roll-forward rules; a runtime is
+  **In use** only if some app actually resolves to that exact version,
+  otherwise **Not used - deletion candidate**.
+- **Load Previous Results** reloads the apps from the last drive scan
+  without scanning again. A disclaimer warns that upgrades/moves are not
+  reflected, and app folders/files that no longer exist are reported and
+  omitted.
 - **Checkboxes** on every row: tick items (or highlight rows) to act on
   them - Explore, Delete, Safe delete, Ignore.
-- **Resizable, sortable columns** (drag borders; toggle sorting with the
-  "Sortable columns" checkbox in the header).
+- **Resizable, sortable columns**: click any column header to sort, drag
+  borders to resize.
 - **Live filter** on the Detected apps tab (name, path, version, ...).
 - **Right-click menus** everywhere: Explore folder, Copy path, and
   **Ignore from future searches**.
 - **Ignored Items tab**: everything you ignored, persisted in
-  `%LOCALAPPDATA%\DotnetScanner\ignored-items.json%%. Ignored app
-  folders are pruned during future scans; ignored runtimes/SDKs stay
-  hidden until restored from this tab.
+  `%LOCALAPPDATA%\DotnetScanner\ignored-items.json`. Ignored app folders
+  are pruned during future scans; ignored runtimes/SDKs stay hidden until
+  restored from this tab.
 - **Safe delete (move)**: moves unused version folders into a staging
-  folder you choose instead of deleting them, and appends a record
-  (original path, staged path, date/time, size) to
-  `dotnet-scanner-manifest.json%% in that folder. Test from there,
-  then delete staged folders yourself when ready.
-- **Delete** with a preview dialog listing exact paths and sizes.
-  Runtime deletion is blocked unless a complete scan finished and the
-  version is proven unused.
+  folder instead of deleting them. The default is `C:\DotnetScannerStaging`;
+  your choice is saved in `%LOCALAPPDATA%\DotnetScanner\config.json`.
+  Every move is also recorded in `dotnet-scanner-manifest.json` inside the
+  staging folder.
+- **Deleted items tab**: history of every folder moved or permanently
+  deleted by the app. Moved entries have a checkbox and can be restored to
+  their original dotnet folder with **Restore selected**. Permanently
+  deleted entries remain as a record only.
+- **Delete** with a compact confirmation showing only the item count and
+  total size. Runtime deletion is blocked unless a complete scan finished
+  and the version is proven unused.
 - **Export CSV/JSON** report from the bottom of the Detected apps tab.
-- Summary **chips** (runtimes, SDKs, apps, candidates, ignored, drives)
-  and a **status bar** at the bottom for scan/export/action messages.
+- **Dashboard chips** (runtimes, SDKs, apps, candidates, ignored, drives)
+  with the number on a large second line, plus a **status bar** at the
+  bottom for scan/export/action messages.
 
 ## How "unused" is decided (exact-version matching)
 
@@ -53,17 +62,21 @@ preview dialogs warn about this.
 
 ## Deleting / staging - please read
 
-- Deletion removes `dotnet\shared\<framework>\<version>%% or
-  `dotnet\sdk\<version>%% folders directly, with no undo, after a
-  preview. Guards refuse any path that is not a version folder under a
-  dotnet shared/sdk root, or a mismatched framework/version.
-- Folders under `Program Files%% need Administrator rights; the
-  PyInstaller build requests elevation at startup (`uac_admin=True%%
-  in DotnetScanner.spec). From source, use "Run as administrator" if a
+- Deletion removes `dotnet\shared\<framework>\<version>` or
+  `dotnet\sdk\<version>` folders directly, with no undo, after a
+  count/size confirmation. Guards refuse any path that is not a version
+  folder under a dotnet shared/sdk root, or a mismatched framework/version.
+- Folders under `Program Files` need Administrator rights; the PyInstaller
+  build requests elevation at startup (`uac_admin=True` in
+  DotnetScanner.spec). From source, use "Run as administrator" if a
   delete/move fails with a permission error.
 - Prefer **Safe delete (move)** while testing: nothing is destroyed, the
-  manifest in the staging folder records every move, and you stay in
-  control of the final deletion.
+  manifest in the staging folder records every move, and the **Deleted
+  items** tab can restore a moved folder.
+- If Windows reports a locked file, the folder is put back where it was and
+  marked **Unmovable**. Items marked **In use** or **Unmovable** are blocked
+  from delete/move; delete them directly in Explorer if you are sure, then
+  press **Refresh Versions**.
 
 ## Run from source
 
@@ -74,13 +87,13 @@ Requires Python 3.10+ and PySide6 on Windows.
 
 ## Build the .exe
 
-Double-click `build_exe.bat%%, or:
+Double-click `build_exe.bat`, or:
 
     python -m pip install -r requirements.txt pyinstaller
     python -m PyInstaller --clean --noconfirm DotnetScanner.spec
 
-Output: `dist\DotnetScanner.exe%% (asks for Administrator rights at
-startup; the Dotnet Scanner logo is embedded as the app/exe icon).
+Output: `dist\DotnetScanner.exe` (asks for Administrator rights at startup;
+the Dotnet Scanner logo is embedded as the app/exe icon).
 
 ## Scan scope and limitations
 
@@ -113,8 +126,11 @@ startup; the Dotnet Scanner logo is embedded as the app/exe icon).
         installed.py           dotnet CLI + folder scan of installed versions
         versions.py            roll-forward resolution (pure logic)
         analysis.py            cross-reference apps vs installed versions
-        deletion.py            path guards, delete, safe-delete move + manifest
+        deletion.py            path guards, delete, transactional move + restore
         ignored.py             persistent ignored-items store
+        config.py              persistent settings (staging folder)
+        history.py             persistent deleted/moved items history
+        results.py             last scan results (Load Previous Results)
         exporter.py            CSV/JSON report writers
         models.py              shared dataclasses
     tests/                     unit tests
