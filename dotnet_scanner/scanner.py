@@ -168,8 +168,8 @@ def _normalise_folders(values) -> set:
     return result
 
 
-def _system_temp_folders() -> set:
-    """The Windows/system temp folders, which never contain deployed apps."""
+def system_temp_folders() -> list:
+    """The Windows/system temp folders, deduplicated with their real casing."""
     candidates = []
     for variable in ("TEMP", "TMP"):
         candidates.append(os.environ.get(variable))
@@ -183,7 +183,26 @@ def _system_temp_folders() -> set:
     windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
     if windir:
         candidates.append(os.path.join(windir, "Temp"))
-    return _normalise_folders(candidates)
+    seen = set()
+    folders = []
+    for value in candidates:
+        if not value:
+            continue
+        try:
+            normalised = os.path.normpath(os.path.abspath(str(value)))
+        except (OSError, ValueError):
+            continue
+        key = normalised.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        folders.append(normalised)
+    return folders
+
+
+def _system_temp_folders() -> set:
+    """The Windows/system temp folders, which never contain deployed apps."""
+    return _normalise_folders(system_temp_folders())
 
 
 def _skip_folders(options) -> set:

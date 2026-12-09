@@ -64,3 +64,11 @@ def set_staging_dir(value: str, path=None) -> str:
     config["staging_dir"] = (value or "").strip() or DEFAULT_STAGING_DIR
     save_config(config, path)
     return config["staging_dir"]
+
+
+def update_config(path=None, **values) -> dict:
+    """Merge the given keys into config.json and return the new config."""
+    config = load_config(path)
+    config.update(values)
+    save_config(config, path)
+    return config
