@@ -769,8 +769,6 @@ class MainWindow(QMainWindow):
             self._sync_settings()
         elif key == "history":
             self.history_page.set_staging(self._staging_dir)
-        elif key == "about":
-            self.about_page.reload()
 
     def _on_kpi_activated(self, key):
         if key == "candidates":

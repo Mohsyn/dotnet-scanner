@@ -4,6 +4,8 @@ setlocal
 cd /d "%~dp0"
 python -m pip install -r requirements.txt pyinstaller
 if errorlevel 1 goto :error
+python tools\embed_readme.py
+if errorlevel 1 goto :error
 python -m PyInstaller --clean --noconfirm DotnetScanner.spec
 if errorlevel 1 goto :error
 echo.
